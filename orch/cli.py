@@ -7,6 +7,8 @@
   orch argocd k8s/ --out annotated/                   # add argocd.argoproj.io/sync-wave annotations
   orch matrix services.yaml                           # CI matrix: one job list per wave (JSON)
   orch deploy k8s/ --namespace shop                   # kubectl apply wave by wave, wait for rollouts
+  orch deploy k8s/ --strategy dag --workers 6         # start each service once its own dependencies are Ready;
+                                                      # a failure skips only its dependents (--rollback undoes it)
   orch generate --out estate/                         # sample 30-service estate (services.yaml + manifests)
 """
 from __future__ import annotations
@@ -49,6 +51,9 @@ def main(argv: list[str] | None = None) -> int:
     dep.add_argument("source", help="directory with one <service>.yaml per service")
     dep.add_argument("--namespace", default="default")
     dep.add_argument("--timeout", type=int, default=300)
+    dep.add_argument("--strategy", choices=("waves", "dag"), default="waves")
+    dep.add_argument("--workers", type=int, default=6, help="parallel deploys (dag strategy)")
+    dep.add_argument("--rollback", action="store_true", help="undo a failed rollout (dag strategy)")
     dep.add_argument("--out", default="deploy-result.json")
     gen = sub.add_parser("generate")
     gen.add_argument("--out", default="estate")
@@ -77,11 +82,16 @@ def main(argv: list[str] | None = None) -> int:
         if a.cmd == "deploy":
             src = pathlib.Path(a.source)
             g = k8s.infer_graph(k8s.load_docs([src]))
-            result = k8s.deploy_waves(g, src, a.namespace, a.timeout)
+            if a.strategy == "dag":
+                result = k8s.deploy_dag(g, src, a.namespace, a.workers, a.timeout, a.rollback)
+            else:
+                result = k8s.deploy_waves(g, src, a.namespace, a.timeout)
+            result["strategy"] = a.strategy
             result["predicted"] = {"waves": len(g.waves()), "order": g.waves()}
             pathlib.Path(a.out).write_text(json.dumps(result, indent=2), encoding="utf-8")
-            print(json.dumps({"total_seconds": result["total_seconds"], "waves": len(g.waves())}))
-            return 0
+            print(json.dumps({k: result[k] for k in ("strategy", "total_seconds", "failed", "skipped")
+                              if k in result}))
+            return 1 if result.get("failed") else 0
 
         g = _graph(a.source, a.infer)
         if a.cmd == "check":

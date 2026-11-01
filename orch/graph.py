@@ -179,9 +179,7 @@ class Graph:
             raise ValueError("workers must be >= 1")
         order = self.topological_order()
         rev = self.dependents()
-        rank: dict[str, float] = {}
-        for n in reversed(order):
-            rank[n] = self.duration[n] + max((rank[m] for m in rev[n]), default=0.0)
+        rank = self.upward_rank()
         remaining = {n: len(ds) for n, ds in self.deps.items()}
         ready = [(-rank[n], n) for n in order if remaining[n] == 0]
         heapq.heapify(ready)
@@ -203,6 +201,14 @@ class Graph:
                     if remaining[m] == 0:
                         heapq.heappush(ready, (-rank[m], m))
         return max(e for _, e in times.values()), times
+
+    def upward_rank(self) -> dict[str, float]:
+        """Longest duration-weighted chain from each service to the end of the release (itself included)."""
+        rev = self.dependents()
+        rank: dict[str, float] = {}
+        for n in reversed(self.topological_order()):
+            rank[n] = self.duration[n] + max((rank[m] for m in rev[n]), default=0.0)
+        return rank
 
     def lower_bound(self, workers: int) -> float:
         return max(self.critical_path()[0], sum(self.duration.values()) / workers)

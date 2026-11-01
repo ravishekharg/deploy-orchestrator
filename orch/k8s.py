@@ -15,6 +15,7 @@ from collections.abc import Iterable
 
 import yaml
 
+from orch import execute
 from orch.graph import Graph
 
 WORKLOADS = {"Deployment", "StatefulSet", "DaemonSet"}
@@ -85,3 +86,32 @@ def deploy_waves(g: Graph, manifest_dir: pathlib.Path, namespace: str, timeout: 
             for svc, start, end in pool.map(rollout, wave):
                 results[svc] = {"wave": i, "start": round(start, 2), "ready": round(end, 2)}
     return {"services": results, "total_seconds": round(time.monotonic() - t0, 2)}
+
+
+def deploy_dag(g: Graph, manifest_dir: pathlib.Path, namespace: str, workers: int = 6, timeout: int = 300,
+               rollback: bool = False) -> dict:
+    """Start each service as soon as its own dependencies are Ready (no wave barrier), `workers` at a time.
+
+    A failed rollout skips everything that depends on it; with `rollback`, the failed Deployment is also
+    returned to its previous revision (`kubectl rollout undo`), so what was running before keeps serving.
+    """
+    rolled_back: dict[str, str] = {}
+
+    def deploy(svc: str) -> None:
+        subprocess.run(["kubectl", "apply", "-n", namespace, "-f", str(manifest_dir / f"{svc}.yaml")],
+                       check=True, capture_output=True, text=True)
+        r = subprocess.run(["kubectl", "-n", namespace, "rollout", "status", f"deploy/{svc}",
+                            f"--timeout={timeout}s"], capture_output=True, text=True)
+        if r.returncode != 0:
+            if rollback:
+                u = subprocess.run(["kubectl", "-n", namespace, "rollout", "undo", f"deploy/{svc}"],
+                                   capture_output=True, text=True)
+                # a first deploy has no previous revision to return to: say so instead of pretending
+                rolled_back[svc] = "undone" if u.returncode == 0 else "no previous revision"
+            raise RuntimeError((r.stderr or r.stdout).strip() or f"rollout of {svc} did not finish")
+
+    out = execute.run_dag(g, deploy, workers)
+    services = {n: {"status": o.status, "start": o.start, "ready": o.end if o.status == "ok" else None,
+                    "error": o.error, "blocked_by": o.blocked_by, "rollback": rolled_back.get(n)}
+                for n, o in sorted(out.items())}
+    return {"services": services, **execute.summary(out)}

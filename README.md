@@ -57,12 +57,18 @@ orch impact estate/services.yaml --changed postgres     # blast radius
 orch argocd estate/k8s --out annotated/                 # argocd.argoproj.io/sync-wave on every workload + Service
 orch matrix estate/services.yaml                        # CI matrix: one job list per wave
 orch deploy estate/k8s --namespace shop                 # kubectl apply wave by wave, rollouts in parallel per wave
+orch deploy estate/k8s --strategy dag --workers 6 --rollback   # no wave barrier; a failure is contained and undone
 ```
 
 - **Argo CD:** the annotated manifests make Argo CD sync in dependency order (each wave must be healthy before the
   next starts).
 - **CI fan-out:** the workflow builds its job matrix from `orch matrix`; the `build-wave` jobs run wave by wave.
 - **Direct deploy:** `orch deploy` applies each wave and waits for all of its rollouts in parallel.
+- **Dependency-driven deploy:** `orch deploy --strategy dag` drops the wave barrier. A service starts as soon as its
+  own dependencies are Ready, at most N at a time, critical path first (the planner's priority). When a rollout
+  fails, exactly the services that depend on it are skipped, independent branches carry on, and with `--rollback`
+  the failed Deployment returns to the revision that was serving. It exits 1 and writes a JSON report of what
+  failed and why the rest was skipped. Design: [`docs/architecture.md`](docs/architecture.md).
 
 ## Tests
 
@@ -76,4 +82,8 @@ orch deploy estate/k8s --namespace shop                 # kubectl apply wave by 
   Kubernetes YAML.
 - **End to end on kind:** 30 real services (each with init containers that wait until its dependencies answer
   over HTTP) deployed by `orch deploy`, then the same estate applied all at once in another namespace for
-  comparison. A cyclic input must fail the gate.
+  comparison, then again with `--strategy dag`. Then a broken release of `payments` (an image that doesn't
+  exist): it must fail, be rolled back to the version that was serving, and skip exactly its 4 dependents. A
+  cyclic input must fail the gate.
+- The dag executor is property-tested on random graphs: no service starts before its dependencies, never more than
+  N at once, and any set of failures skips exactly their transitive dependents.

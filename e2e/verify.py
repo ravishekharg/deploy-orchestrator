@@ -27,6 +27,23 @@ def init_waits(namespace: str) -> dict[str, float]:
     return out
 
 
+def dependents_of(services: dict, changed: str) -> set[str]:
+    """Everything that depends on `changed`, transitively (what a failure of it must skip)."""
+    out, stack = set(), [changed]
+    while stack:
+        c = stack.pop()
+        for n, spec in services.items():
+            if c in spec["depends_on"] and n not in out:
+                out.add(n)
+                stack.append(n)
+    return out
+
+
+def started_after_dependencies(services: dict, run: dict) -> bool:
+    return all(run[n]["start"] >= max((run[d]["ready"] for d in s["depends_on"]), default=0) - 1e-6
+               for n, s in services.items())
+
+
 def main() -> None:
     services = yaml.safe_load(open(sys.argv[1]))["services"]
     result = json.load(open(sys.argv[2]))
@@ -53,6 +70,30 @@ def main() -> None:
             "ordered deploy: no pod had to wait for a dependency": all(v <= 2 for v in waves_init.values()),
         },
     }
+    if len(sys.argv) > 5:
+        dag = json.load(open(sys.argv[4]))
+        fail = json.load(open(sys.argv[5]))
+        dag_init = init_waits("shop-dag")
+        pay = json.loads(subprocess.check_output(["kubectl", "-n", "shop-dag", "get", "deploy", "payments",
+                                                  "-o", "json"]))
+        image = pay["spec"]["template"]["spec"]["containers"][0]["image"]
+        expected_skip = sorted(dependents_of(services, "payments"))
+        summary["dag"] = {"total_seconds": dag["total_seconds"],
+                          "pods_waiting_over_2s": sum(v > 2 for v in dag_init.values()),
+                          "max_init_wait_s": round(max(dag_init.values()), 1)}
+        summary["failure"] = {"failed": fail["failed"], "skipped": fail["skipped"],
+                              "rollback": fail["services"]["payments"]["rollback"], "payments_image": image}
+        summary["checks"].update({
+            "dag: all 30 services Ready": dag["ok"] == len(services) and not dag["failed"],
+            "dag: every service started after all its dependencies were Ready":
+                started_after_dependencies(services, dag["services"]),
+            "dag: no pod had to wait for a dependency": all(v <= 2 for v in dag_init.values()),
+            "failure: only the broken service failed": fail["failed"] == ["payments"],
+            "failure: exactly its dependents were skipped": fail["skipped"] == expected_skip,
+            "failure: the broken rollout was undone": fail["services"]["payments"]["rollback"] == "undone",
+            "failure: payments serves the previous version again":
+                image == "hashicorp/http-echo:1.0" and pay["status"].get("readyReplicas") == 1,
+        })
     summary["passed"] = all(summary["checks"].values())
     json.dump(summary, open("e2e-summary.json", "w"), indent=2)
     print(json.dumps(summary, indent=2))
