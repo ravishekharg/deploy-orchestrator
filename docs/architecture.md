@@ -128,7 +128,7 @@ sequenceDiagram
 
 ## 9. Results
 
-See the README. In CI, the sample estate's plan is: one at a time 42m54s, plain waves 9m19s, list scheduling with 6 slots 8m48s, against a lower bound of 8m09s. The kind run showed 0 of 30 pods waiting for a dependency with ordered deploys, against 24 of 30 when everything was applied at once.
+See the README for the latest CI numbers. On 2026-11-01 the 30-service kind estate deployed in 18.8 s with `--strategy dag`, 27.0 s with waves and 20.0 s all at once (21 of 30 pods blocked waiting); a broken `payments` release failed alone, was rolled back, and skipped exactly its 4 dependents. The release plan for the sample estate: one at a time 42m54s, plain waves 9m19s, list scheduling with 6 slots 8m48s, lower bound 8m09s.
 
 ## 10. Next steps
 

@@ -37,15 +37,32 @@ The plan also flagged 10 declared dependencies that are already implied by other
 **Real deployment on Kubernetes:** 30 services whose init containers block until every dependency answers over
 HTTP.
 
+CI run of 2026-11-01 (all three in separate namespaces of the same cluster):
+
 | | Total time | Pods that had to wait for a dependency | Longest wait | Pod time spent blocked |
 |---|---|---|---|---|
-| **`orch deploy`** (5 waves, rollouts in parallel within a wave) | 41 s | **0 of 30** | 1 s | — |
-| Everything applied at once | 48 s | 24 of 30 | 38 s | 572 s |
+| **`orch deploy --strategy dag`** (no wave barrier, 6 slots, critical path first) | **18.8 s** | **0 of 30** | 1 s | — |
+| `orch deploy` (5 waves, rollouts in parallel within a wave) | 27.0 s | 0 of 30 | 1 s | — |
+| Everything applied at once | 20.0 s | 21 of 30 | 14 s | 164 s |
 
-All checks passed: every service started only after all its dependencies were Ready, no pod waited in the ordered
-run, and a cyclic `services.yaml` was rejected by `orch check`. With real services the difference is larger than
-here: a pod that starts before its database usually crash-loops and backs off instead of waiting politely, and
-the big-bang release takes as long as the slowest chain of back-offs.
+The dependency-driven run was the fastest and still kept every pod from waiting: it is 30% faster than waves
+because no service waits for an unrelated slow one in the previous wave. (An earlier run measured waves at 41 s and
+big bang at 48 s with 24 pods waiting; shared CI runners vary, the ordering of the three doesn't.) With real
+services the big-bang penalty is larger: a pod that starts before its database usually crash-loops and backs off
+instead of waiting politely.
+
+**A broken release, contained:** the same estate redeployed with `payments` pointing at an image that doesn't
+exist, `--strategy dag --rollback --timeout 45`:
+
+| | Result |
+|---|---|
+| Failed | `payments` only (rollout timed out) |
+| Skipped, because they depend on it | `orders`, `recommendations`, `returns`, `reviews`: exactly its blast radius |
+| Everything else | applied (25 services) |
+| `payments` afterwards | rolled back (`kubectl rollout undo`), image `hashicorp/http-echo:1.0`, 1/1 Ready: the old version never stopped serving |
+| Exit code | 1, with `failure-result.json` naming the failed service and why each one was skipped |
+
+All 10 checks passed, and a cyclic `services.yaml` was rejected by `orch check`.
 
 ## Outputs
 
