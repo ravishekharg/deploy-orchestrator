@@ -19,6 +19,9 @@ from orch import execute
 from orch.graph import Graph
 
 WORKLOADS = {"Deployment", "StatefulSet", "DaemonSet"}
+# A DNS-label-shaped hostname: group 1 is the first label (the Service name), optionally followed by
+# ".namespace.svc.cluster.local"-style labels and a ":port". The lookbehind stops matches in the middle of a word,
+# so "my-payments" doesn't match "payments".
 HOST = re.compile(r"(?<![\w.-])([a-z0-9]([-a-z0-9]*[a-z0-9])?)(?:\.[a-z0-9-]+)*(?::\d+)?")
 
 
@@ -47,10 +50,13 @@ def infer_graph(docs: list[dict]) -> Graph:
         spec = w["spec"]["template"]["spec"]
         for c in (spec.get("containers") or []) + (spec.get("initContainers") or []):
             for s in _strings(c):
+                # strip "http://" etc. so the host is at the start, then keep only hosts that are real
+                # Services/workloads in these manifests (random words in args are ignored)
                 for m in HOST.finditer(s.split("://", 1)[-1]):
                     host = m.group(1)
                     if host in known and host != name:
                         deps.add(host)
+        # keep only dependencies we can deploy ourselves (an external Service has no workload to order)
         g.add(name, deps & set(workloads), float(ann.get("orch/deploy-seconds", 60)))
     return g
 

@@ -37,20 +37,23 @@ def run_dag(g: Graph, deploy: Callable[[str], None], workers: int = 6,
     """
     if workers < 1:
         raise ValueError("workers must be >= 1")
+    # Same structure as Graph.schedule(), but with real deploys on a thread pool instead of a simulated clock.
     order = g.topological_order()                  # raises CycleError before anything is deployed
-    rank = g.upward_rank()
+    rank = g.upward_rank()                         # priority: longest remaining chain goes first
     rev = g.dependents()
-    waiting = {n: len(ds) for n, ds in g.deps.items()}
-    ready = [(-rank[n], n) for n in order if waiting[n] == 0]
+    waiting = {n: len(ds) for n, ds in g.deps.items()}   # dependencies not yet deployed successfully
+    ready = [(-rank[n], n) for n in order if waiting[n] == 0]   # negated: heapq pops the smallest
     heapq.heapify(ready)
-    out: dict[str, Outcome] = {}
+    out: dict[str, Outcome] = {}                   # every service gets exactly one Outcome
     t0 = clock()
 
-    def run(name: str) -> None:
+    def run(name: str) -> None:                    # runs on a worker thread
         out[name].start = round(clock() - t0, 2)
         deploy(name)
 
     def skip_dependents(failed: str) -> None:
+        # Depth-first walk over everything downstream of the failed service. Each one is marked "skipped" and
+        # records which failure blocked it; a service already blocked by this failure is not walked again.
         stack = [failed]
         while stack:
             for m in rev[stack.pop()]:
@@ -62,6 +65,7 @@ def run_dag(g: Graph, deploy: Callable[[str], None], workers: int = 6,
     with cf.ThreadPoolExecutor(max_workers=workers) as pool:
         running: dict[cf.Future, str] = {}
         while ready or running:
+            # 1. start the most critical ready services until every slot is busy
             while ready and len(running) < workers:
                 _, n = heapq.heappop(ready)
                 if n in out:                       # skipped because a dependency failed
@@ -70,18 +74,21 @@ def run_dag(g: Graph, deploy: Callable[[str], None], workers: int = 6,
                 running[pool.submit(run, n)] = n
             if not running:
                 break
+            # 2. block until at least one deploy finishes (no polling, no fixed wave barrier)
             done, _ = cf.wait(running, return_when=cf.FIRST_COMPLETED)
             for f in done:
                 n = running.pop(f)
                 o = out[n]
                 o.end = round(clock() - t0, 2)
                 if f.exception() is None:
+                    # 3a. success: dependents whose last dependency this was become ready immediately
                     o.status = "ok"
                     for m in rev[n]:
                         waiting[m] -= 1
                         if waiting[m] == 0 and m not in out:
                             heapq.heappush(ready, (-rank[m], m))
                 else:
+                    # 3b. failure: contain it, skip only its blast radius and let unrelated services continue
                     o.status, o.error = "failed", str(f.exception())[:500]
                     skip_dependents(n)
     for o in out.values():

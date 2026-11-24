@@ -85,7 +85,7 @@ orch deploy estate/k8s --strategy dag --workers 6 --rollback   # no wave barrier
   own dependencies are Ready, at most N at a time, critical path first (the planner's priority). When a rollout
   fails, exactly the services that depend on it are skipped, independent branches carry on, and with `--rollback`
   the failed Deployment returns to the revision that was serving. It exits 1 and writes a JSON report of what
-  failed and why the rest was skipped. Design: [`docs/architecture.md`](docs/architecture.md).
+  failed and why the rest was skipped. Design: [`docs/architecture.md`](docs/architecture.md). Code walkthrough for explaining it: [`docs/code-walkthrough.md`](docs/code-walkthrough.md).
 
 ## Tests
 

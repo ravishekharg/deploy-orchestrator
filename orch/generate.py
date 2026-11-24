@@ -19,6 +19,9 @@ TIERS = [
 
 
 def estate(seed: int = 11) -> dict[str, dict]:
+    # Each service depends on 1-3 random services from LOWER tiers only, so the estate is layered like a real
+    # system (edge -> domain -> core -> platform -> data) and can never contain a cycle. A fixed seed gives the
+    # same estate every run, so plans and CI timings are comparable.
     rnd = random.Random(seed)
     services: dict[str, dict] = {}
     lower: list[str] = []
